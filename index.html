@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My To Do Lists</title>
+    <!-- 引入 Manifest -->
+    <link rel="manifest" href="manifest.json">
+    <!-- 苹果设备的图标支持 -->
+    <link rel="apple-touch-icon" href="icon-192x192.png">
+    <meta name="theme-color" content="#000000">
+
+    <!-- 注册 Service Worker -->
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js')
+            .then(reg => console.log('Service Worker 注册成功'))
+            .catch(err => console.log('Service Worker 注册失败', err));
+        });
+      }
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 引入 Firebase (兼容版，适合单文件) -->
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+    <style>
+        body {
+            background-color: #111827;
+            background-image: 
+                linear-gradient(to right, #1f2937 1px, transparent 1px),
+                linear-gradient(to bottom, #1f2937 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+        .completed-text {
+            text-decoration: line-through;
+            color: #d1d5db;
+            transition: all 0.3s ease;
+        }
+        input[type="checkbox"]:checked {
+            background-color: black;
+            border-color: black;
+        }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #e5e7eb; border-radius: 10px; }
+        .hidden-view { display: none !important; }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4 md:p-8 font-sans text-gray-900">
+
+    <div class="bg-white w-full max-w-3xl h-[80vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col border border-gray-800">
+        
+        <!-- 头部 -->
+        <div class="bg-black p-8 text-white flex items-center justify-between shrink-0">
+            <div class="flex items-center gap-4">
+                <button id="backBtn" onclick="goBackToDashboard()" class="hidden-view hover:bg-gray-800 p-2 rounded-lg transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+                    </svg>
+                </button>
+                <div>
+                    <h1 id="mainTitle" class="text-3xl font-bold tracking-wider">Welcome</h1>
+                    <p id="subTitle" class="text-gray-400 text-sm mt-2">Cloud Synced</p>
+                </div>
+            </div>
+            <button id="logoutBtn" onclick="logout()" class="hidden-view text-sm text-gray-400 hover:text-white transition">退出登录</button>
+        </div>
+
+        <!-- ================= 视图 0：登录/注册页 ================= -->
+        <div id="authView" class="p-8 flex-1 flex flex-col items-center justify-center bg-gray-50">
+            <div class="w-full max-w-sm space-y-4">
+                <h2 class="text-2xl font-bold text-center mb-6">欢迎使用</h2>
+                <!-- 新增：昵称输入框 -->
+                <input type="text" id="nameInput" placeholder="你的昵称 (仅注册时需要)" class="w-full border-2 border-gray-200 rounded-xl px-5 py-3 focus:border-black outline-none">
+                <input type="email" id="emailInput" placeholder="邮箱" class="w-full border-2 border-gray-200 rounded-xl px-5 py-3 focus:border-black outline-none">
+                <input type="password" id="passwordInput" placeholder="密码 (至少6位)" class="w-full border-2 border-gray-200 rounded-xl px-5 py-3 focus:border-black outline-none">
+                <div class="flex gap-3 pt-4">
+                    <button onclick="login()" class="flex-1 bg-black text-white py-3 rounded-xl font-bold hover:bg-gray-800">登录</button>
+                    <button onclick="register()" class="flex-1 bg-white border-2 border-black text-black py-3 rounded-xl font-bold hover:bg-gray-100">注册</button>
+                </div>
+                <p id="authError" class="text-red-500 text-sm text-center mt-2"></p>
+            </div>
+        </div>
+
+        <!-- ================= 视图 1：总页面 (Dashboard) ================= -->
+        <div id="dashboardView" class="hidden-view p-8 flex-1 flex flex-col overflow-hidden bg-gray-50">
+            <div class="flex gap-3 mb-8 shrink-0">
+                <input type="text" id="listInput" placeholder="输入新清单名称..." class="flex-1 border-2 border-gray-200 rounded-xl px-5 py-3 text-lg focus:border-black outline-none">
+                <button onclick="createNewList()" class="bg-black text-white font-semibold py-3 px-8 rounded-xl hover:bg-gray-800">新建</button>
+            </div>
+            <ul id="listsContainer" class="space-y-4 flex-1 overflow-y-auto pr-2"></ul>
+        </div>
+
+        <!-- ================= 视图 2：详情页 (List View) ================= -->
+        <div id="listView" class="hidden-view p-8 flex-1 flex flex-col overflow-hidden bg-gray-50">
+            <div class="flex gap-3 mb-8 shrink-0">
+                <input type="text" id="taskInput" placeholder="输入新任务..." class="flex-1 border-2 border-gray-200 rounded-xl px-5 py-3 text-lg focus:border-black outline-none">
+                <button onclick="addTask()" class="bg-black text-white font-semibold py-3 px-8 rounded-xl hover:bg-gray-800">添加</button>
+            </div>
+            <ul id="tasksContainer" class="space-y-4 flex-1 overflow-y-auto pr-2"></ul>
+        </div>
+
+    </div>
+
+    <script>
+        // 修复了 appId 后面漏掉的逗号
+        const firebaseConfig = {
+            apiKey: "AIzaSyD5Uclri9egTT33EG96U16QEpGdXIdJTek",
+            authDomain: "cosmo-to-do-list.firebaseapp.com",
+            projectId: "cosmo-to-do-list",
+            storageBucket: "cosmo-to-do-list.firebasestorage.app",
+            messagingSenderId: "271346551623",
+            appId: "1:271346551623:web:91b14a1b17d7d129291a62",
+            measurementId: "G-G6T71P1CW5"
+        };
+
+        // 初始化 Firebase
+        firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+
+        let currentUser = null;
+        let appData = [];
+        let currentListId = null;
+
+        // DOM 元素
+        const authView = document.getElementById('authView');
+        const dashboardView = document.getElementById('dashboardView');
+        const listView = document.getElementById('listView');
+        const backBtn = document.getElementById('backBtn');
+        const logoutBtn = document.getElementById('logoutBtn');
+        const mainTitle = document.getElementById('mainTitle');
+        const subTitle = document.getElementById('subTitle');
+        const authError = document.getElementById('authError');
+
+        // 监听登录状态
+        auth.onAuthStateChanged(user => {
+            if (user) {
+                currentUser = user;
+                showDashboard();
+                loadDataFromCloud();
+            } else {
+                currentUser = null;
+                showAuth();
+            }
+        });
+
+        // --- 账号系统 ---
+        function register() {
+            const email = document.getElementById('emailInput').value;
+            const password = document.getElementById('passwordInput').value;
+            const name = document.getElementById('nameInput').value.trim() || 'My'; // 获取昵称，没填默认用 'My'
+
+            auth.createUserWithEmailAndPassword(email, password)
+                .then((userCredential) => {
+                    // 注册成功后，立即更新用户的 displayName
+                    return userCredential.user.updateProfile({
+                        displayName: name
+                    }).then(() => {
+                        // 更新完成后刷新当前用户信息并重新渲染标题
+                        currentUser = auth.currentUser;
+                        showDashboard();
+                    });
+                })
+                .catch(error => authError.innerText = error.message);
+        }
+
+        function login() {
+            const email = document.getElementById('emailInput').value;
+            const password = document.getElementById('passwordInput').value;
+            auth.signInWithEmailAndPassword(email, password)
+                .catch(error => authError.innerText = "账号或密码错误");
+        }
+
+        function logout() {
+            auth.signOut();
+        }
+
+        // --- 云端数据同步 ---
+        function loadDataFromCloud() {
+            if (!currentUser) return;
+            // 监听云端数据库变化 (实时同步)
+            db.collection('users').doc(currentUser.uid).onSnapshot(doc => {
+                if (doc.exists) {
+                    appData = doc.data().lists || [];
+                } else {
+                    appData = [];
+                }
+                if (currentListId) renderTasks();
+                else renderDashboard();
+            });
+        }
+
+        function saveToCloud() {
+            if (!currentUser) return;
+            db.collection('users').doc(currentUser.uid).set({ lists: appData });
+        }
+
+        // --- 视图切换 ---
+        function showAuth() {
+            authView.classList.remove('hidden-view');
+            dashboardView.classList.add('hidden-view');
+            listView.classList.add('hidden-view');
+            logoutBtn.classList.add('hidden-view');
+            mainTitle.innerText = "Welcome";
+            subTitle.innerText = "Please login to sync data.";
+        }
+
+        function showDashboard() {
+            authView.classList.add('hidden-view');
+            dashboardView.classList.remove('hidden-view');
+            listView.classList.add('hidden-view');
+            logoutBtn.classList.remove('hidden-view');
+            backBtn.classList.add('hidden-view');
+            
+            // 动态获取昵称，如果没有设置昵称（比如老用户），则默认显示 "My"
+            const displayName = currentUser.displayName ? currentUser.displayName : "My";
+            mainTitle.innerText = `${displayName}'s to do lists`;
+            
+            subTitle.innerText = `Logged in as ${currentUser.email}`;
+            renderDashboard();
+        }
+
+        function goBackToDashboard() {
+            currentListId = null;
+            showDashboard();
+        }
+
+        function openList(listId) {
+            currentListId = listId;
+            const list = appData.find(l => l.id === listId);
+            dashboardView.classList.add('hidden-view');
+            listView.classList.remove('hidden-view');
+            backBtn.classList.remove('hidden-view');
+            mainTitle.innerText = list.name;
+            subTitle.innerText = `Created at ${list.createdAt}`;
+            renderTasks();
+        }
+
+        // --- 核心逻辑 ---
+        function getCurrentDateTime() {
+            const now = new Date();
+            return `${now.getFullYear()}-${(now.getMonth()+1).toString().padStart(2,'0')}-${now.getDate().toString().padStart(2,'0')} ${now.getHours().toString().padStart(2,'0')}:${now.getMinutes().toString().padStart(2,'0')}`;
+        }
+
+        function createNewList() {
+            const name = document.getElementById('listInput').value.trim();
+            if (!name) return;
+            appData.unshift({ id: Date.now().toString(), name, createdAt: getCurrentDateTime(), tasks: [] });
+            saveToCloud();
+            document.getElementById('listInput').value = '';
+        }
+
+        function deleteList(event, listId) {
+            event.stopPropagation();
+            if(confirm('确定删除吗？')) {
+                appData = appData.filter(l => l.id !== listId);
+                saveToCloud();
+            }
+        }
+
+        function renderDashboard() {
+            const container = document.getElementById('listsContainer');
+            container.innerHTML = '';
+            appData.forEach(list => {
+                const completedCount = list.tasks.filter(t => t.completed).length;
+                const li = document.createElement('li');
+                li.className = "flex items-center justify-between p-5 bg-white rounded-xl border border-gray-200 hover:border-black cursor-pointer group";
+                li.onclick = () => openList(list.id);
+                li.innerHTML = `
+                    <div class="flex flex-col">
+                        <span class="font-bold text-xl">${list.name}</span>
+                        <span class="text-sm text-gray-400 mt-2">进度: ${completedCount} / ${list.tasks.length}</span>
+                    </div>
+                    <button onclick="deleteList(event, '${list.id}')" class="text-red-500 opacity-0 group-hover:opacity-100">删除</button>
+                `;
+                container.appendChild(li);
+            });
+        }
+
+        function addTask() {
+            const text = document.getElementById('taskInput').value.trim();
+            if (!text || !currentListId) return;
+            const listIndex = appData.findIndex(l => l.id === currentListId);
+            appData[listIndex].tasks.unshift({ id: Date.now().toString(), text, completed: false, createdAt: getCurrentDateTime() });
+            saveToCloud();
+            document.getElementById('taskInput').value = '';
+        }
+
+        function toggleTask(taskId) {
+            const listIndex = appData.findIndex(l => l.id === currentListId);
+            const task = appData[listIndex].tasks.find(t => t.id === taskId);
+            task.completed = !task.completed;
+            saveToCloud();
+        }
+
+        function deleteTask(event, taskId) {
+            event.stopPropagation();
+            const listIndex = appData.findIndex(l => l.id === currentListId);
+            appData[listIndex].tasks = appData[listIndex].tasks.filter(t => t.id !== taskId);
+            saveToCloud();
+        }
+
+        function renderTasks() {
+            const container = document.getElementById('tasksContainer');
+            container.innerHTML = '';
+            const list = appData.find(l => l.id === currentListId);
+            list.tasks.forEach(task => {
+                const li = document.createElement('li');
+                li.className = "flex items-start justify-between p-4 bg-white rounded-xl border border-gray-200 group";
+                const textClass = task.completed ? "completed-text" : "text-gray-800";
+                const checkedAttr = task.completed ? "checked" : "";
+                li.innerHTML = `
+                    <div class="flex items-center gap-4 cursor-pointer flex-1" onclick="toggleTask('${task.id}')">
+                        <input type="checkbox" ${checkedAttr} class="w-6 h-6 pointer-events-none">
+                        <span class="font-medium text-lg ${textClass}">${task.text}</span>
+                    </div>
+                    <button onclick="deleteTask(event, '${task.id}')" class="text-red-500 opacity-0 group-hover:opacity-100">删除</button>
+                `;
+                container.appendChild(li);
+            });
+        }
+    </script>
+</body>
+</html>
